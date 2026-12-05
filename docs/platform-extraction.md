@@ -7,7 +7,7 @@ Last reviewed: 2026-11-19
 Mobster separates these input paths:
 
 1. **Source detection** — identify the foreground app and a visible/shared media-page URL.
-2. **Platform extraction** — pass the URL to the bundled yt-dlp engine. yt-dlp selects the matching site extractor; Mobster records a platform profile for diagnostics.
+2. **Platform extraction and source locator** — pass the URL to the bundled yt-dlp engine. Mobster enumerates yt-dlp's actual extractor registry once per process, matches the URL against dedicated extractor classes (excluding the generic fallback), and returns the primary match, other matches, and total extractor-entry count to the Analyze UI. yt-dlp then resolves the page and returns available media formats. The inventory count is a count of extractor classes, not a verified count of unique websites or working URLs. Mobster records a platform profile for diagnostics.
 3. **Media-session URI capture** — read the current media URI only when another app voluntarily publishes it through Android's playback-session metadata and the user enables notification access.
 4. **User-shared file import** — when another app explicitly shares a local media `content://` URI, copy it into Mobster's private cache and publish it to Downloads using WorkManager.
 
@@ -26,6 +26,7 @@ The platform registry does not inspect another app's private player state, app d
 | TikTok | TikTok Share → Mobster | Bundled TikTok extractor attempts the shared URL, including supported short-link redirects |
 | X / Twitter | X Share → Mobster | Bundled X/Twitter extractor attempts the post URL |
 | Reddit | Reddit Share → Mobster | Bundled Reddit extractor attempts the post URL |
+| PeerTube | Share a public video URL → Mobster | Native HTTPS instance API adapter resolves public HLS playlists or progressive files; private/restricted videos are not bypassed |
 | Twitch, Vimeo, Dailymotion | App/site Share → Mobster | Bundled platform extractor attempts supported video/VOD URLs |
 | Pinterest, Bilibili, Bluesky, VK, Rumble, Kick, SoundCloud | App/site Share → Mobster | Bundled platform extractor attempts supported public URLs |
 | Snapchat Spotlight | Share a public Spotlight link → Mobster | Extractor attempts supported public Spotlight URLs; not all Stories/Discover content |
@@ -33,7 +34,7 @@ The platform registry does not inspect another app's private player state, app d
 | WhatsApp links | Share the link → Mobster | Resolves the original destination URL and tries that destination's extractor |
 | Other websites | Share/Open with Mobster | yt-dlp generic extractor is tried as a best-effort fallback |
 
-The Android share-target accepts `text/plain`, `text/html` and `text/uri-list` inputs. The dedicated analyzer also accepts normal HTTP(S) `ACTION_VIEW` links. A listed extractor is not a guarantee that every URL works: sites change, and access can depend on region, login, rate limits, media privacy, and the particular item. The upstream supported-sites list explicitly warns that listed extractors can break; each platform needs real URL smoke tests.
+The Android share-target accepts `text/plain`, `text/html` and `text/uri-list` inputs. The dedicated analyzer also accepts normal HTTP(S) `ACTION_VIEW` links. A listed or dynamically matched extractor is not a guarantee that every URL works: sites change, and access can depend on region, login, rate limits, media privacy, and the particular item. The source locator reports the bundled registry's extractor-entry count, not a claim that Mobster has verified 1,000+ unique sites. The upstream supported-sites list explicitly warns that listed extractors can break; each platform needs real URL smoke tests.
 
 ## Firefox for Android browser extension
 
@@ -131,3 +132,8 @@ Sources:
 Google Play prohibits apps that infringe copyright or encourage/induce users to download copyrighted works without authorization. Before store submission, keep the user-facing positioning focused on media the user owns or is authorized to save, remove marketing examples that imply unauthorized platform downloads, and obtain legal review for each source integration. A disclaimer alone does not override the policy.
 
 Source: https://support.google.com/googleplay/android-developer/answer/18265346
+
+
+## Native PeerTube adapter
+
+For public PeerTube video pages using the standard `/videos/watch/{id}` route, Mobster calls the same instance's documented public `/api/v1/videos/{id}` endpoint over HTTPS. It prefers a public HLS playlist and otherwise selects an exposed progressive file. It does not send credentials, import browser sessions, or attempt private-video access. Instances that disable public metadata, use non-standard routes, or expose no compatible public stream fall back only where the response indicates the source is not a private/access-denied resource.

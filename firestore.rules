@@ -1,0 +1,255 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedInAs(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function accountDeletionInProgress(uid) {
+      return exists(/databases/$(database)/documents/accountDeletionJobs/$(uid))
+        && (
+          get(/databases/$(database)/documents/accountDeletionJobs/$(uid)).data.status != 'retryable'
+          || get(/databases/$(database)/documents/accountDeletionJobs/$(uid)).data.recoveryFailed == true
+        );
+    }
+
+    function safeVideoInteraction(data, timestampField) {
+      return data.keys().hasOnly([
+          'url', 'title', 'creator', 'uploader', 'platform', 'thumbnail',
+          'savedAt', 'likedAt', 'dislikedAt', 'watchedAt', 'updatedAt'
+        ])
+        && data.url is string
+        && data.url.size() <= 2048
+        && (data.url.matches('https://.*') || data.url.matches('http://.*'))
+        && data.title is string && data.title.size() <= 300
+        && (!('creator' in data) || (data.creator is string && data.creator.size() <= 200))
+        && (!('uploader' in data) || (data.uploader is string && data.uploader.size() <= 200))
+        && data.platform is string && data.platform.size() <= 80
+        && data.thumbnail is string && data.thumbnail.size() <= 2048
+        && data.get(timestampField, null) is timestamp
+        && data.updatedAt is timestamp
+        && (!('savedAt' in data) || data.savedAt is timestamp)
+        && (!('likedAt' in data) || data.likedAt is timestamp)
+        && (!('dislikedAt' in data) || data.dislikedAt is timestamp)
+        && (!('watchedAt' in data) || data.watchedAt is timestamp);
+    }
+
+    function safeVideoFeedback(data) {
+      return data.keys().hasOnly([
+          'url', 'satisfaction_home', 'satisfaction_shorts', 'updatedAt'
+        ])
+        && data.url is string
+        && data.url.size() <= 2048
+        && (data.url.matches('https://.*') || data.url.matches('http://.*'))
+        && (!('satisfaction_home' in data) ||
+          data.satisfaction_home == null ||
+          data.satisfaction_home in ['positive', 'negative'])
+        && (!('satisfaction_shorts' in data) ||
+          data.satisfaction_shorts == null ||
+          data.satisfaction_shorts in ['positive', 'negative'])
+        && data.updatedAt is timestamp;
+    }
+
+    function safeEngagementEvent(data) {
+      return data.keys().hasOnly([
+          'type', 'url', 'title', 'creator', 'platform', 'topic', 'query',
+          'value', 'duration', 'surface', 'position', 'thumbnail', 'at', 'updatedAt'
+        ])
+        && data.type in [
+          'impression', 'watch_start', 'watch_duration', 'watch_complete', 'replay', 'search',
+          'like', 'unlike', 'dislike', 'undislike', 'save', 'unsave', 'not_interested',
+          'undo_not_interested', 'swipe_away', 'satisfied', 'not_satisfied',
+          'undo_satisfaction', 'share_intent'
+        ]
+        && data.url is string && data.url.size() <= 2048
+        && data.title is string && data.title.size() <= 300
+        && data.creator is string && data.creator.size() <= 200
+        && data.platform is string && data.platform.size() <= 80
+        && data.topic is string && data.topic.size() <= 300
+        && data.query is string && data.query.size() <= 300
+        && data.value is int && data.value >= 0
+        && data.duration is int && data.duration >= 0
+        && data.surface is string && data.surface.size() <= 32
+        && data.position is int && data.position >= -1
+        && data.thumbnail is string && data.thumbnail.size() <= 2048
+        && data.at is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function safeCreatorFollow(data) {
+      return data.keys().hasOnly(['creatorKey', 'creatorName', 'platform', 'creatorUrl', 'updatedAt'])
+        && data.creatorKey is string && data.creatorKey.size() > 0 && data.creatorKey.size() <= 2048
+        && data.creatorName is string && data.creatorName.size() <= 160
+        && data.platform is string && data.platform.size() > 0 && data.platform.size() <= 80
+        && data.creatorUrl is string && data.creatorUrl.size() <= 2048
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{uid} {
+      // Private account profile writes are performed by the authenticated
+      // Mobster API using Admin SDK credentials. Clients are read-only here.
+      allow read: if signedInAs(uid) && !accountDeletionInProgress(uid);
+      allow create, update, delete: if false;
+
+      match /savedVideos/{videoId} {
+        allow read: if signedInAs(uid) && !accountDeletionInProgress(uid);
+        allow create, update: if signedInAs(uid) && !accountDeletionInProgress(uid)
+          && safeVideoInteraction(request.resource.data, 'savedAt');
+        allow delete: if signedInAs(uid) && !accountDeletionInProgress(uid);
+      }
+
+      match /history/{eventId} {
+        allow read: if signedInAs(uid) && !accountDeletionInProgress(uid);
+        allow create, update: if signedInAs(uid) && !accountDeletionInProgress(uid)
+          && safeVideoInteraction(request.resource.data, 'watchedAt');
+        allow delete: if signedInAs(uid) && !accountDeletionInProgress(uid);
+      }
+
+      match /likedVideos/{videoId} {
+        allow read: if signedInAs(uid) && !accountDeletionInProgress(uid);
+        allow create, update: if signedInAs(uid) && !accountDeletionInProgress(uid)
+          && safeVideoInteraction(request.resource.data, 'likedAt');
+        allow delete: if signedInAs(uid) && !accountDeletionInProgress(uid);
+      }
+
+      match /dislikedVideos/{videoId} {
+        allow read: if signedInAs(uid) && !accountDeletionInProgress(uid);
+        allow create, update: if signedInAs(uid) && !accountDeletionInProgress(uid)
+          && safeVideoInteraction(request.resource.data, 'dislikedAt');
+        allow delete: if signedInAs(uid) && !accountDeletionInProgress(uid);
+      }
+
+      match /videoFeedback/{videoId} {
+        allow read: if signedInAs(uid) && !accountDeletionInProgress(uid);
+        allow create, update: if signedInAs(uid) && !accountDeletionInProgress(uid)
+          && safeVideoFeedback(request.resource.data);
+        allow delete: if signedInAs(uid) && !accountDeletionInProgress(uid);
+      }
+
+      match /creatorFollows/{creatorId} {
+        allow read: if signedInAs(uid) && !accountDeletionInProgress(uid);
+        allow create, update: if signedInAs(uid) && !accountDeletionInProgress(uid)
+          && safeCreatorFollow(request.resource.data);
+        allow delete: if signedInAs(uid) && !accountDeletionInProgress(uid);
+      }
+
+      match /engagementEvents/{eventId} {
+        allow read: if signedInAs(uid) && !accountDeletionInProgress(uid);
+        allow create, update: if signedInAs(uid) && !accountDeletionInProgress(uid)
+          && safeEngagementEvent(request.resource.data);
+        allow delete: if signedInAs(uid) && !accountDeletionInProgress(uid);
+      }
+
+      match /private/{documentId} {
+        // Contact email and other security credentials are backend-only.
+        allow read, write: if documentId != 'contact' && signedInAs(uid) && !accountDeletionInProgress(uid);
+      }
+    }
+
+    // Public profile documents are created and changed only by trusted backend
+    // operations. A profile is readable by others only after explicit public
+    // visibility AND discoverability are enabled.
+    function safePublicProfile(data) {
+      return data.keys().hasOnly([
+          'username', 'usernameNormalized', 'displayName', 'bio',
+          'visibility', 'discoverable', 'photoPath', 'createdAt', 'updatedAt',
+          'lastUsernameChangeAt'
+        ])
+        && (!('photoPath' in data) || data.photoPath is string)
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 20
+        && data.usernameNormalized is string
+        && data.usernameNormalized == data.username
+        && data.displayName is string
+        && data.displayName.size() <= 40
+        && data.bio is string
+        && data.bio.size() <= 160
+        && data.visibility in ['private', 'public']
+        && data.discoverable is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.lastUsernameChangeAt is timestamp;
+    }
+
+    match /publicProfiles/{uid} {
+      // Public reads are denied if the document contains fields outside the
+      // explicit public schema. Firestore rules cannot redact individual fields.
+      allow get, list: if !accountDeletionInProgress(uid)
+        && (signedInAs(uid)
+          || (safePublicProfile(resource.data)
+            && resource.data.visibility == 'public'
+            && resource.data.discoverable == true));
+      allow create, update, delete: if false;
+    }
+
+    // Reservation keys must never be readable or writable by clients.
+    match /usernameReservations/{username} { allow read, write: if false; }
+    match /contactEmailReservations/{emailKey} { allow read, write: if false; }
+    match /usernameLoginIndex/{username} { allow read, write: if false; }
+    match /usernameLoginCredentials/{uid} { allow read, write: if false; }
+    match /usernameLoginRateLimits/{key} { allow read, write: if false; }
+
+    // Recommendation model snapshots are written only by the authenticated API.
+    // They contain bounded ranking weights, never raw viewing or search events.
+    match /recommendationModels/{uid} {
+      allow read, write: if false;
+    }
+
+    // Provider search budgets and per-account discovery throttles are backend-only.
+    match /globalDiscoveryQuota/{dayKey} { allow read, write: if false; }
+    match /globalDiscoveryRateLimits/{uid} { allow read, write: if false; }
+
+    // Staff roles, explicit permission grants, and their audit trail are
+    // server-authoritative. No Android/web client can read or mutate them directly.
+    // Account deletion leases and recovery markers are backend-only.
+    match /accountDeletionJobs/{uid} { allow read, write: if false; }
+
+    match /staffMemberships/{uid} { allow read, write: if false; }
+    match /staffMembershipAudit/{auditId} { allow read, write: if false; }
+
+    // Social graph and moderation records are server-owned; clients use /v1 APIs.
+    match /notifications/{notificationId} { allow read, write: if false; }
+    match /pushDevices/{deviceId} { allow read, write: if false; }
+    match /notificationPreferences/{uid} { allow read, write: if false; }
+    match /followEdges/{edgeId} { allow read, write: if false; }
+    match /followRequests/{requestId} { allow read, write: if false; }
+    match /blockEdges/{blockId} { allow read, write: if false; }
+    match /userReports/{reportId} { allow read, write: if false; }
+    // Posts are written only by the authenticated API after validating type,
+    // ownership, account state and any uploaded audio object metadata.
+    // Creator video metadata is server-authoritative; clients upload bytes only
+    // through the owner-scoped Storage path and use /v1/me/creator-media.
+    match /creatorMedia/{mediaId} { allow read, write: if false; }
+    match /creatorMediaProcessingJobs/{mediaId} { allow read, write: if false; }
+    // Trusted scanner evidence is written only by the backend worker; clients cannot forge clearance.
+    match /creatorMediaScanEvidence/{evidenceId} { allow read, write: if false; }
+    match /posts/{postId} { allow read, write: if false; }
+    match /postLikes/{likeId} { allow read, write: if false; }
+    match /postComments/{commentId} { allow read, write: if false; }
+    match /postReports/{reportId} { allow read, write: if false; }
+
+    // Pulse moments and participant state are server-authoritative. Clients must
+    // use the authenticated /v1/live API; participant identities are never public.
+    match /livePulseRateLimits/{rateLimitId} { allow read, write: if false; }
+    match /livePulseVerificationLimits/{uidHash} { allow read, write: if false; }
+    // Raw Pulse counters are private. Only thresholded aggregates are exposed
+    // through livePulseMoments, because Firestore rules cannot redact fields.
+    match /livePulseMomentState/{momentId} { allow read, write: if false; }
+
+    match /livePulseMoments/{momentId} {
+      // The parent document contains aggregate counts only—never participant
+      // UIDs or individual expression histories—so signed-in viewers can
+      // subscribe to the live audience signal in real time.
+      allow get, list: if request.auth != null
+        && resource.data.status == 'active'
+        && resource.data.expiresAt > request.time;
+      allow create, update, delete: if false;
+      match /participants/{uid} {
+        allow read, write: if false;
+      }
+    }
+
+    // Default deny for every collection not explicitly covered above.
+  }
+}

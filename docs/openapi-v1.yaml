@@ -1,0 +1,1762 @@
+openapi: 3.1.0
+info:
+  title: Mobster API
+  version: 1.0.0
+  description: >
+    Initial platform-neutral API contract. This specification documents only
+    endpoints implemented in the Firebase HTTP function.
+servers:
+  - url: https://us-central1-mobster-cac5b.cloudfunctions.net/mobsterApiV1
+    description: Firebase Functions v2 deployment target (not yet deployed)
+paths:
+  /v1/health:
+    get:
+      operationId: getApiHealth
+      summary: Check API liveness
+      security: []
+      responses:
+        "200":
+          description: API process is responding
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [status, apiVersion]
+                    properties:
+                      status:
+                        type: string
+                        const: ok
+                      apiVersion:
+                        type: string
+                        const: v1
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/me:
+    get:
+      operationId: getCurrentPrincipal
+      summary: Verify the caller's Mobster identity
+      description: >
+        Requires a Firebase ID token. The server verifies the token and its
+        revocation status. The response intentionally excludes email, phone,
+        profile data, and authorization grants.
+      security:
+        - firebaseBearer: []
+      responses:
+        "200":
+          description: Authenticated Mobster principal
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [principalId, authenticated]
+                    properties:
+                      principalId:
+                        type: string
+                        description: Stable Mobster principal identifier
+                      authenticated:
+                        type: boolean
+                        const: true
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/me/account:
+    delete:
+      operationId: deleteCurrentMobsterAccount
+      summary: Permanently delete the authenticated Mobster account
+      description: >
+        Requires a Firebase ID token verified with revocation checking and a
+        recent authentication time (auth_time within the previous five minutes).
+        The client must reauthenticate with its identity provider immediately
+        before calling this endpoint. The request body must be empty. The server
+        creates a server-only deletion job with a short lease that blocks other API,
+        Firestore, and Storage access while it removes the account's private Firestore tree,
+        public profile, username reservations, recommendation snapshot, profile
+        pictures, staff membership, social relationships, authored posts, and post reactions.
+        If the function process is interrupted, a signed token from the original
+        recently authenticated request can retry only while that server-side
+        deletion job remains in progress. A caught cleanup failure releases the lock
+        and requires fresh authentication before another attempt.
+        Moderation reports are retained with account identifiers removed. The
+        Firebase Auth identity is deleted only after data cleanup succeeds.
+        This endpoint deletes the Mobster account only; separately authorized
+        YouTube access and files stored on the device are not revoked or deleted.
+      security:
+        - firebaseBearer: []
+      responses:
+        "200":
+          description: Mobster account and associated cloud data deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [deleted]
+                    properties:
+                      deleted: { type: boolean, const: true }
+        "400":
+          description: Request body must be empty
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Missing, invalid, revoked, or stale authentication without a deletion recovery job
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Another account-deletion attempt currently holds the lease
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          description: Cleanup did not complete; the account remains enabled and can be retried after fresh authentication.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Account deletion service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/me/account-profile:
+    post:
+      operationId: syncPrivateAccountProfile
+      summary: Synchronize the authenticated account's private profile projection
+      description: >
+        The server derives UID, email, verified name, and provider photo metadata
+        from the verified Firebase ID token. The request body must be empty.
+        This endpoint never accepts a client-supplied UID or account identity.
+      security:
+        - firebaseBearer: []
+      responses:
+        "200":
+          description: Private account profile synchronized
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+        "400":
+          description: Request body must be empty
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "503":
+          description: Account profile synchronization is unavailable
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/me/recommendation-model:
+    get:
+      operationId: getRecommendationModel
+      summary: Read the caller's opted-in recommendation model snapshot
+      description: >
+        Returns only the authenticated owner's bounded champion weights and
+        aggregate evaluation metadata. Raw watch history, searches, URLs,
+        titles, and creator names are never included.
+      security:
+        - firebaseBearer: []
+      responses:
+        "200":
+          description: Current consent and optional model snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [configured, enabled, model, updatedAt]
+                    properties:
+                      configured: { type: boolean }
+                      enabled: { type: boolean }
+                      model:
+                        oneOf:
+                          - $ref: "#/components/schemas/RecommendationModel"
+                          - type: "null"
+                      updatedAt:
+                        type: [string, "null"]
+                        format: date-time
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    put:
+      operationId: setRecommendationModelSync
+      summary: Explicitly enable or disable cross-device recommendation model sync
+      description: >
+        Consent is off by default. When enabled, only the bounded champion
+        model is stored in a server-only collection. Only non-identifying
+        aggregate feature weights are accepted; lexical keys derived from
+        titles, creators, platforms or individual interests are rejected.
+        Setting enabled to false clears the model and retains a model-free
+        revocation marker so other devices honor the opt-out. The server
+        accepts no raw feedback events.
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+                model:
+                  oneOf:
+                    - $ref: "#/components/schemas/RecommendationModel"
+                    - type: "null"
+      responses:
+        "200":
+          description: Consent and model snapshot saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [enabled, model]
+                    properties:
+                      enabled: { type: boolean }
+                      model:
+                        oneOf:
+                          - $ref: "#/components/schemas/RecommendationModel"
+                          - type: "null"
+        "400":
+          description: Invalid consent choice or model bounds
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/me/following:
+    get:
+      operationId: listCurrentFollowingForRecommendations
+      summary: Read the caller's followed creator handles for private feed personalization
+      description: >
+        Returns a bounded list only to the authenticated account owner. Profiles
+        hidden by either direction of a block relationship are omitted. This
+        endpoint does not publish the caller's following list.
+      security:
+        - firebaseBearer: []
+      responses:
+        "200":
+          description: Followed public handles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [followed]
+                    properties:
+                      followed:
+                        type: array
+                        maxItems: 200
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [username, displayName]
+                          properties:
+                            username: { type: string }
+                            displayName: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/me/username:
+    post:
+      operationId: claimCurrentUsername
+      summary: Atomically reserve the authenticated user's Mobster username
+      description: >
+        The server derives the account UID from the verified bearer token.
+        Username reservations and public profile writes are server-only.
+        A newly claimed profile is private and undiscoverable by default.
+        Email, phone, and provider credentials are never accepted or returned.
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username]
+              properties:
+                username:
+                  type: string
+                  minLength: 3
+                  maxLength: 21
+                  description: 3–20 lowercase letters, digits, or underscores; optional leading @ is accepted.
+      responses:
+        "200":
+          description: Username reserved successfully (also returned for an idempotent retry)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [username, visibility, discoverable]
+                    properties:
+                      username:
+                        type: string
+                      visibility:
+                        type: string
+                        enum: [private, public]
+                      discoverable:
+                        type: boolean
+        "400":
+          description: Invalid or reserved username
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Private account profile has not been initialized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Username is already reserved by another account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Username change cooldown has not elapsed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/me/profile-picture:
+    put:
+      operationId: setCurrentProfilePicture
+      summary: Attach a validated uploaded image to the authenticated public profile
+      description: >
+        The client uploads the image to its own profilePictures/{uid}/ storage
+        path using Firebase Storage rules, then submits only the object path.
+        The server verifies object ownership, MIME metadata, and the 5 MB limit.
+        Arbitrary URLs and client-supplied UIDs are never accepted.
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [objectPath]
+              properties:
+                objectPath:
+                  type: string
+                  maxLength: 256
+      responses:
+        "200": { description: Profile picture attached }
+        "400": { description: Invalid, missing, or unsupported image }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Public profile has not been initialized }
+        "503": { description: Profile-picture storage unavailable }
+    delete:
+      operationId: removeCurrentProfilePicture
+      summary: Remove the authenticated user's profile picture
+      security:
+        - firebaseBearer: []
+      responses:
+        "200": { description: Profile picture removed }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Public profile has not been initialized }
+  /v1/me/profile:
+    get:
+      operationId: getCurrentPublicProfile
+      summary: Read the authenticated user's own public-profile settings
+      security:
+        - firebaseBearer: []
+      responses:
+        "200":
+          description: Current profile fields and privacy settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [username, displayName, bio, visibility, discoverable, photoPath]
+                    properties:
+                      username: { type: string }
+                      displayName: { type: string }
+                      visibility: { type: string, enum: [public, private] }
+                      bio: { type: string }
+                      photoPath: { type: string }
+                      visibility: { type: string, enum: [private, public] }
+                      discoverable: { type: boolean }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Public profile has not been initialized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    patch:
+      operationId: updateCurrentPublicProfile
+      summary: Update explicitly selected public profile fields
+      description: >
+        Requires the authenticated account. Only displayName, bio, visibility,
+        and discoverable are accepted. Email, phone, account photo URLs, roles,
+        and internal identifiers are rejected. Private visibility always forces
+        discoverable to false. Visibility and discoverability are independent:
+        an owner may allow a minimal profile to be found while keeping other
+        profile details private. Profile pictures use the separate validated
+        profile-picture endpoint.
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                displayName:
+                  type: string
+                  maxLength: 40
+                bio:
+                  type: string
+                  maxLength: 160
+                visibility:
+                  type: string
+                  enum: [private, public]
+                discoverable:
+                  type: boolean
+      responses:
+        "200":
+          description: Updated public profile settings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [username, displayName, bio, visibility, discoverable, photoPath]
+                    properties:
+                      username: { type: string }
+                      displayName: { type: string }
+                      bio: { type: string }
+                      photoPath: { type: string }
+                      visibility: { type: string, enum: [private, public] }
+                      discoverable: { type: boolean }
+        "400":
+          description: Invalid or disallowed profile fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Public profile has not been initialized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/profiles/{username}:
+    get:
+      operationId: getDiscoverablePublicProfile
+      summary: Read a public, discoverable profile by username
+      description: >
+        Returns 404 for undiscoverable, unknown, or blocked profiles. Explicitly discoverable private profiles expose only their minimal profile projection; following them still requires approval.
+        A bearer token is optional; when supplied, both directions of the block
+        relationship are enforced. The response never includes contact data or
+        internal identifiers.
+      security:
+        - firebaseBearer: []
+        - {}
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 20
+      responses:
+        "200":
+          description: Public discoverable profile
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [username, displayName, visibility, bio, photoPath, relationship]
+                    properties:
+                      username: { type: string }
+                      displayName: { type: string }
+                      visibility: { type: string, enum: [public, private] }
+                      bio: { type: string }
+                      photoPath: { type: string }
+                      relationship: { type: string, enum: [none, requested, following] }
+        "404":
+          description: Profile not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+  /v1/profiles/{username}/follow:
+    parameters:
+      - in: path
+        name: username
+        required: true
+        schema: { type: string, minLength: 3, maxLength: 20 }
+    post:
+      operationId: followProfile
+      summary: Follow a public profile or request a private profile
+      security: [{ firebaseBearer: [] }]
+      responses:
+        "200": { description: Following or request pending }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Profile unavailable }
+    delete:
+      operationId: unfollowProfile
+      summary: Unfollow or cancel a pending request
+      security: [{ firebaseBearer: [] }]
+      responses:
+        "200": { description: Follow or request removed }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /v1/me/follow-requests:
+    get:
+      operationId: listIncomingFollowRequests
+      summary: List pending follow requests for the authenticated account
+      security: [{ firebaseBearer: [] }]
+      responses:
+        "200": { description: Minimal requester profile projections }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /v1/me/follow-requests/{username}/accept:
+    post:
+      operationId: acceptFollowRequest
+      summary: Accept a pending follow request
+      security: [{ firebaseBearer: [] }]
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema: { type: string, minLength: 3, maxLength: 20 }
+      responses:
+        "200": { description: Request accepted }
+        "404": { description: Request not found }
+  /v1/me/follow-requests/{username}/decline:
+    post:
+      operationId: declineFollowRequest
+      summary: Decline a pending follow request
+      security: [{ firebaseBearer: [] }]
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema: { type: string, minLength: 3, maxLength: 20 }
+      responses:
+        "200": { description: Request declined }
+        "404": { description: Request not found }
+  /v1/me/blocks:
+    get:
+      operationId: listBlockedProfiles
+      summary: List profiles blocked by the authenticated account
+      security: [{ firebaseBearer: [] }]
+      responses:
+        "200": { description: Minimal blocked profile projections }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+  /v1/me/blocks/{username}:
+    parameters:
+      - in: path
+        name: username
+        required: true
+        schema: { type: string, minLength: 3, maxLength: 20 }
+    post:
+      operationId: blockProfile
+      summary: Block a profile and remove follows and requests in both directions
+      security: [{ firebaseBearer: [] }]
+      responses:
+        "200": { description: Profile blocked }
+    delete:
+      operationId: unblockProfile
+      summary: Remove the caller's block
+      security: [{ firebaseBearer: [] }]
+      responses:
+        "200": { description: Profile unblocked }
+  /v1/profiles/{username}/report:
+    post:
+      operationId: reportProfile
+      summary: Submit a private moderation report
+      security: [{ firebaseBearer: [] }]
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema: { type: string, minLength: 3, maxLength: 20 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, enum: [spam, harassment, impersonation, harmful_content, copyright, other] }
+                details: { type: string, maxLength: 500 }
+      responses:
+        "202": { description: Report accepted for review }
+        "400": { description: Invalid report payload }
+  /v1/me/feed:
+    get:
+      operationId: listFollowingCommunityFeed
+      summary: List recent posts from followed creators
+      description: >
+        Returns a bounded, newest-first feed from accounts the caller currently
+        follows. Both directions of block relationships, discoverability,
+        account-deletion state and private-profile follow edges are checked
+        server-side. The opaque cursor preserves exact Firestore ordering.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: query
+          name: type
+          required: false
+          schema: { type: string, enum: [all, text, voice, audio], default: all }
+        - in: query
+          name: cursor
+          required: false
+          schema: { type: string, maxLength: 512 }
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 30, default: 20 }
+      responses:
+        "200":
+          description: A page of followed-creator posts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [posts, nextCursor]
+                    properties:
+                      posts:
+                        type: array
+                        maxItems: 30
+                        items:
+                          $ref: "#/components/schemas/CommunityPost"
+                      nextCursor: { type: [string, "null"] }
+        "400": { description: Invalid cursor or page size }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+  /v1/me/posts:
+    post:
+      operationId: createCommunityPost
+      summary: Publish a text, Mobster voice or uploaded audio post
+      description: >
+        Text posts contain no media. Voice and audio posts require a completed
+        upload to the caller's own userPosts/{uid}/{postId}/media object. The
+        server validates object ownership, size, MIME type, file signature and audio-only container tracks; generic Ogg/WebM uploads are not accepted.
+        Image and video attachments are not supported.
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [type, postId]
+              properties:
+                type: { type: string, enum: [text, voice, audio] }
+                postId: { type: string, minLength: 16, maxLength: 80 }
+                text: { type: string, maxLength: 2000 }
+                title: { type: string, maxLength: 120, description: Optional audio title; forbidden for text posts }
+                artist: { type: string, maxLength: 80, description: Optional artist or performer attribution; forbidden for text posts }
+                rightsConfirmed: { type: boolean, description: Required true for uploaded audio posts; uploader declares ownership or permission to share }
+                mediaPath: { type: string, maxLength: 256 }
+      responses:
+        "201": { description: Post published }
+        "400": { description: Invalid post content or audio object }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { description: Post identifier already exists }
+  /v1/me/posts/{postId}:
+    get:
+      operationId: getOwnPost
+      summary: Confirm a published post owned by the caller
+      description: Used to recover a publish response that may have been lost after the server committed the post.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: postId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+      responses:
+        "200":
+          description: Published post owned by the caller
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [postId, type, text, status]
+                    properties:
+                      postId: { type: string }
+                      type: { type: string, enum: [text, voice, audio] }
+                      text: { type: string }
+                      mediaPath: { type: string, nullable: true }
+                      mediaContentType: { type: string, nullable: true }
+                      mediaSize: { type: integer, nullable: true }
+                      status: { type: string, enum: [published] }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Post not found or not owned by caller }
+    delete:
+      operationId: deleteCommunityPost
+      summary: Delete one of the caller's own posts
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: postId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+      responses:
+        "200": { description: Post deleted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Post not found or not owned by caller }
+  /v1/profiles/{username}/posts:
+    get:
+      operationId: listProfilePosts
+      summary: List posts visible on a discoverable profile
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema: { type: string, minLength: 3, maxLength: 20 }
+        - in: query
+          name: type
+          required: false
+          schema: { type: string, enum: [all, text, voice, audio], default: all }
+        - in: query
+          name: cursor
+          required: false
+          schema: { type: string, maxLength: 120 }
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 30, default: 20 }
+      responses:
+        "200": { description: Visible profile posts and next cursor }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Profile is unavailable or not visible to caller }
+  /v1/posts/{postId}/like:
+    parameters:
+      - in: path
+        name: postId
+        required: true
+        schema: { type: string, minLength: 16, maxLength: 80 }
+    post:
+      operationId: likeCommunityPost
+      summary: Like a visible community post
+      security:
+        - firebaseBearer: []
+      responses:
+        "200": { description: Post liked; repeated likes are idempotent }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Post is not visible to caller }
+    delete:
+      operationId: unlikeCommunityPost
+      summary: Remove the caller's like from a visible post
+      security:
+        - firebaseBearer: []
+      responses:
+        "200": { description: Post unliked; repeated unlikes are idempotent }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Post is not visible to caller }
+  /v1/posts/{postId}/comments:
+    parameters:
+      - in: path
+        name: postId
+        required: true
+        schema: { type: string, minLength: 16, maxLength: 80 }
+    get:
+      operationId: listVisiblePostComments
+      summary: List comments on a post visible to the caller
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: query
+          name: cursor
+          required: false
+          schema: { type: string, maxLength: 512 }
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 30, default: 20 }
+      responses:
+        "200": { description: Chronological comments and next cursor }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Post is not visible to caller }
+    post:
+      operationId: createPostComment
+      summary: Add a text comment to a visible post
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 1000 }
+                commentId: { type: string, minLength: 16, maxLength: 80, description: Optional stable request ID for safe retries }
+      responses:
+        "201": { description: Comment created }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Post is not visible to caller }
+  /v1/posts/{postId}/comments/{commentId}:
+    delete:
+      operationId: deletePostComment
+      summary: Delete a comment authored by the caller or attached to the caller's post
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: postId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+        - in: path
+          name: commentId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+      responses:
+        "200": { description: Comment deleted and post count adjusted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Comment is unavailable to caller }
+  /v1/posts/{postId}/audio:
+    get:
+      operationId: getAuthorizedPostAudioUrl
+      summary: Obtain a short-lived signed URL for an audio post
+      description: >
+        The server re-checks post state, author discoverability, private-profile
+        follow relationship, both-direction blocks and account-deletion state
+        before issuing a one-hour bearer URL. Direct Storage reads remain denied.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: postId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+      responses:
+        "200":
+          description: Authorized temporary media URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [url, expiresAt]
+                    properties:
+                      url: { type: string, format: uri }
+                      expiresAt: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Post or audio is unavailable to caller }
+  /v1/posts/{postId}/report:
+    post:
+      operationId: reportCommunityPost
+      summary: Submit a private report for a post
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: postId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, enum: [spam, harassment, impersonation, harmful_content, other] }
+                details: { type: string, maxLength: 500 }
+      responses:
+        "202": { description: Report accepted or already received }
+        "400": { description: Invalid report payload }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Post not found }
+
+  /v1/staff/reports:
+    get:
+      operationId: listStaffModerationReports
+      summary: List reports available to authorized staff
+      description: Requires the reports:read permission. Returns a bounded page of post or user reports and does not expose raw database documents.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: query
+          name: type
+          schema: { type: string, enum: [posts, users], default: posts }
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 150 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Moderation report page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [type, reports, nextCursor]
+                    properties:
+                      type: { type: string, enum: [posts, users] }
+                      reports: { type: array, items: { type: object } }
+                      nextCursor: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller lacks reports:read }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+  /v1/staff/reports/{type}/{reportId}:
+    patch:
+      operationId: processStaffModerationReport
+      summary: Mark an open report as dismissed or actioned
+      description: Requires reports:resolve. Every transition writes a server-only audit record. Actioned records that staff handled the report separately; it does not itself delete content or suspend an account.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: type
+          required: true
+          schema: { type: string, enum: [posts, users] }
+        - in: path
+          name: reportId
+          required: true
+          schema: { type: string, maxLength: 150 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status: { type: string, enum: [dismissed, actioned] }
+                note: { type: string, maxLength: 500, default: "" }
+      responses:
+        "200": { description: Report status updated and moderation audit record created }
+        "400": { description: Invalid report type, status, note, or request body }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller lacks reports:resolve }
+        "404": { description: Report not found }
+        "409": { description: Report has already been processed }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+  /v1/staff/members:
+    get:
+      operationId: listStaffMembers
+      summary: List staff memberships for authorized staff
+      description: Requires the explicit staff:read permission. Returns a bounded page of staff roles and grants.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 150 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200": { description: Paginated staff membership projection }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller lacks staff:read }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+  /v1/staff/audit:
+    get:
+      operationId: listStaffMembershipAudit
+      summary: List staff membership audit events
+      description: Requires the separate staff_audit:read permission. Returns a bounded page of projected audit events.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 150 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200": { description: Paginated staff audit projection }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller lacks staff_audit:read }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+  /v1/admin/staff:
+    post:
+      operationId: assignStaffMembership
+      summary: Assign a manager or employee role
+      description: Requires current administrator authority. The server verifies the administrator against Firebase Auth and records a server-only audit event.
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [uid, role, permissions]
+              properties:
+                uid: { type: string, minLength: 1, maxLength: 128 }
+                role: { type: string, enum: [manager, employee] }
+                permissions: { type: array, maxItems: 80, uniqueItems: true, items: { type: string, maxLength: 64 } }
+      responses:
+        "200": { description: Staff membership assigned }
+        "400": { description: Invalid role, permission grants, or request body }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller is not a current administrator }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+  /v1/admin/staff/{uid}:
+    delete:
+      operationId: removeStaffMembership
+      summary: Remove manager or employee access
+      description: Requires current administrator authority. The request body must be empty; the server records a server-only audit event.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: uid
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      responses:
+        "200": { description: Staff membership removed }
+        "400": { description: Request body or target UID is invalid }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller is not a current administrator }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+  /v1/staff/posts/{postId}:
+    patch:
+      operationId: moderatePostVisibility
+      summary: Hide or restore a community post
+      description: Requires content:moderate. The status change and staff audit record are committed in one Firestore transaction. Hidden posts are excluded from published-post reads and audio access.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: postId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [action]
+              properties:
+                action: { type: string, enum: [hide, restore] }
+                note: { type: string, maxLength: 500, default: "" }
+      responses:
+        "200": { description: Post visibility status updated }
+        "400": { description: Invalid action or moderation note }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Caller lacks content:moderate }
+        "404": { description: Post not found }
+        "409": { description: Post is not in the expected state }
+        "405": { $ref: "#/components/responses/MethodNotAllowed" }
+  /v1/me/notifications:
+    get:
+      operationId: listMyNotifications
+      summary: List the authenticated user's notification inbox
+      description: Returns a bounded, recipient-scoped page. Notification records are server-owned and never directly accessible through Firestore client SDKs.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 80 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200": { description: Notification page with nextCursor and page-scoped unread count }
+        "400": { description: Invalid cursor or page limit }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "423": { description: Account deletion is in progress }
+  /v1/me/notifications/{notificationId}:
+    patch:
+      operationId: setNotificationReadState
+      summary: Mark an owned notification read or unread
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: notificationId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [read]
+              properties:
+                read: { type: boolean }
+      responses:
+        "200": { description: Read state updated }
+        "400": { description: Invalid request }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Notification not found or not owned by caller }
+        "423": { description: Account deletion is in progress }
+    delete:
+      operationId: deleteMyNotification
+      summary: Delete an owned notification
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: notificationId
+          required: true
+          schema: { type: string, minLength: 16, maxLength: 80 }
+      responses:
+        "200": { description: Notification deleted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Notification not found or not owned by caller }
+        "423": { description: Account deletion is in progress }
+  /v1/me/devices:
+    post:
+      operationId: registerPushDevice
+      summary: Register the caller's push notification device
+      description: The server hashes the push token to create a stable device key. Raw tokens are stored only in the server-owned pushDevices collection.
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, platform]
+              properties:
+                token: { type: string, minLength: 100, maxLength: 4096 }
+                platform: { type: string, enum: [android, ios, web] }
+      responses:
+        "201": { description: Device registered }
+        "400": { description: Invalid token, platform or request }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "423": { description: Account deletion is in progress }
+  /v1/me/devices/{deviceId}:
+    delete:
+      operationId: unregisterPushDevice
+      summary: Remove one of the caller's registered push devices
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: deviceId
+          required: true
+          schema: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200": { description: Device registration removed }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Device not found or not owned by caller }
+  /v1/me/notification-preferences:
+    get:
+      operationId: getNotificationPreferences
+      summary: Get the caller's notification preferences
+      security:
+        - firebaseBearer: []
+      responses:
+        "200": { description: Effective preferences including defaults }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    patch:
+      operationId: updateNotificationPreferences
+      summary: Update explicit notification preference fields
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                pushEnabled: { type: boolean }
+                newFollower: { type: boolean }
+                followRequest: { type: boolean }
+                followAccepted: { type: boolean }
+                postComment: { type: boolean }
+                postLike: { type: boolean }
+      responses:
+        "200": { description: Updated effective preferences }
+        "400": { description: Invalid preference fields }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "423": { description: Account deletion is in progress }
+  /v1/discover/users:
+    get:
+      operationId: searchDiscoverableUsers
+      summary: Search discoverable Mobster accounts by username prefix
+      description: Requires authentication. Only profiles with discoverable=true are considered; either-direction blocks and active account deletions are excluded. Search is username-prefix only, not full-text display-name search.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema: { type: string, minLength: 2, maxLength: 20, pattern: "^[A-Za-z0-9_]+$" }
+        - in: query
+          name: cursor
+          schema: { type: string, maxLength: 128 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 30, default: 20 }
+      responses:
+        "200":
+          description: Privacy-filtered account results and nextCursor
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [users, nextCursor]
+                    properties:
+                      users:
+                        type: array
+                        items:
+                          type: object
+                          required: [username, displayName, visibility, relationship]
+                          properties:
+                            username: { type: string }
+                            displayName: { type: string }
+                            visibility: { type: string, enum: [public, private] }
+                            relationship: { type: string, enum: [none, following, requested] }
+                      nextCursor: { type: [string, "null"] }
+        "400": { description: Invalid query, cursor or page limit }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "423": { description: Account deletion is in progress }
+  /v1/live/{streamId}/pulse:
+    parameters:
+      - in: path
+        name: streamId
+        required: true
+        schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,160}$" }
+    get:
+      operationId: listActivePulseMoments
+      summary: List active Pulse moments for a verified live stream
+      description: Returns only active, unexpired moments and the caller's own participation bit. Participant identities and private participation records are never exposed.
+      security:
+        - firebaseBearer: []
+      responses:
+        "200": { description: Active Pulse moments }
+        "400": { description: Invalid stream identifier }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "423": { description: Account deletion is in progress }
+    post:
+      operationId: createPulseMoment
+      summary: Start a Pulse moment on a verified live stream
+      description: The server verifies the provider stream identity and current live status. Pulse is available only while the stream is confirmed live; upcoming, ended, unavailable or unverifiable streams are rejected.
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expression, provider, providerStreamId]
+              properties:
+                expression:
+                  type: string
+                  enum: [excited, amused, surprised, curious, confused, appreciative, disagreeing, frustrated]
+                provider: { type: string, minLength: 1, maxLength: 80 }
+                providerStreamId: { type: string, minLength: 1, maxLength: 2048 }
+      responses:
+        "201": { description: Pulse moment created }
+        "400": { description: Invalid expression or provider stream identity }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { description: Stream is not live or its status cannot be verified }
+        "423": { description: Account deletion is in progress }
+        "429": { description: Per-account live verification budget or Pulse rate limit exceeded }
+        "503": { description: Pulse service unavailable }
+  /v1/live/{streamId}/pulse/{momentId}/join:
+    parameters:
+      - in: path
+        name: streamId
+        required: true
+        schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,160}$" }
+      - in: path
+        name: momentId
+        required: true
+        schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,160}$" }
+    post:
+      operationId: joinPulseMoment
+      summary: Join or change the caller's expression in an active Pulse moment
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expression, provider, providerStreamId]
+              properties:
+                expression:
+                  type: string
+                  enum: [excited, amused, surprised, curious, confused, appreciative, disagreeing, frustrated]
+                provider: { type: string, minLength: 1, maxLength: 80 }
+                providerStreamId: { type: string, minLength: 1, maxLength: 2048 }
+      responses:
+        "200": { description: Joined or updated Pulse participation }
+        "400": { description: Invalid expression or stream identity }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Pulse moment not found }
+        "409": { description: Stream is no longer verified as live }
+        "410": { description: Pulse moment expired }
+        "423": { description: Account deletion is in progress }
+        "429": { description: Rate limit or verification budget exceeded }
+        "503": { description: Pulse service unavailable }
+  /v1/live/{streamId}/pulse/{momentId}/participation:
+    parameters:
+      - in: path
+        name: streamId
+        required: true
+        schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,160}$" }
+      - in: path
+        name: momentId
+        required: true
+        schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,160}$" }
+    delete:
+      operationId: leavePulseMoment
+      summary: Leave a Pulse moment and remove the caller's private participation record
+      description: Does not accept a request body. Leaving an expired or inactive moment still removes the caller's private participation record.
+      security:
+        - firebaseBearer: []
+      responses:
+        "200": { description: Participation removed }
+        "400": { description: Invalid stream or moment identifier }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Pulse moment not found }
+        "429": { description: Pulse rate limit exceeded }
+        "423": { description: Account deletion is in progress }
+  /v1/creator-media/{mediaId}/playback:
+    get:
+      operationId: getCreatorMediaPlaybackUrl
+      summary: Obtain a short-lived playback URL after server-side visibility checks
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: mediaId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Short-lived URL for a published video the viewer is authorized to access
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Video is not visible or no longer published
+  /v1/profiles/{username}/creator-media:
+    get:
+      operationId: listProfileCreatorMedia
+      summary: List published creator videos on a discoverable profile
+      description: Applies public/private visibility, accepted-follow, mutual-block, account-deletion and publication-gate checks. Playback URLs are short-lived.
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema: { type: string, minLength: 3, maxLength: 20 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 20, default: 20 }
+        - in: query
+          name: cursor
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Authorized published creator videos and the next cursor
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Profile is not discoverable or is not visible to the viewer
+  /v1/discover/creator-media:
+    get:
+      operationId: discoverCreatorMedia
+      summary: List published creator videos visible to the authenticated viewer
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 20, default: 20 }
+        - in: query
+          name: cursor
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Published creator videos filtered by profile visibility, follows and blocks
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /v1/me/creator-media:
+    get:
+      operationId: listMyCreatorMedia
+      summary: List the authenticated creator's uploaded videos and processing states
+      security:
+        - firebaseBearer: []
+      responses:
+        "200":
+          description: Owner-scoped creator media records
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/CreatorMedia"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    post:
+      operationId: createCreatorMediaUpload
+      summary: Create a video upload record with an explicit rights attestation
+      security:
+        - firebaseBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title, fileName, contentType, sizeBytes, rightsBasis, rightsAccepted]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 160 }
+                description: { type: string, maxLength: 5000 }
+                fileName: { type: string, minLength: 1, maxLength: 255 }
+                contentType: { type: string, pattern: "^video/" }
+                sizeBytes: { type: integer, minimum: 1, maximum: 2147483648 }
+                rightsBasis:
+                  type: string
+                  enum: [owns, authorized, licensed, public_domain, permission]
+                rightsAccepted: { type: boolean, const: true }
+      responses:
+        "201":
+          description: Upload record created; upload bytes to the returned owner-scoped Storage path
+        "400":
+          description: Invalid upload metadata or missing rights attestation
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /v1/staff/creator-media/rights:
+    get:
+      operationId: listCreatorMediaRightsReviewQueue
+      summary: List creator videos awaiting rights review
+      security:
+        - firebaseBearer: []
+      responses:
+        "200": { description: Rights review queue; requires media:rights_review }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Staff permission denied }
+  /v1/staff/creator-media/safety:
+    get:
+      operationId: listCreatorMediaSafetyReviewQueue
+      summary: List container-verified creator videos awaiting safety review
+      security:
+        - firebaseBearer: []
+      responses:
+        "200": { description: Safety review queue; requires media:safety_review and scan evidence }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Staff permission denied }
+  /v1/staff/creator-media/{mediaId}/rights:
+    patch:
+      operationId: reviewCreatorMediaRights
+      summary: Record a staff rights decision independently of moderation
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: mediaId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [cleared, rejected, review] }
+                note: { type: string, maxLength: 1000 }
+      responses:
+        "200": { description: Rights decision recorded; publication is re-evaluated automatically }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Staff permission denied }
+  /v1/staff/creator-media/{mediaId}/safety:
+    patch:
+      operationId: reviewCreatorMediaSafety
+      summary: Record a safety decision using a server-side scan evidence record bound to the uploaded object generation
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: mediaId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, evidenceRef]
+              properties:
+                decision: { type: string, enum: [clean, rejected, review] }
+                evidenceRef: { type: string, minLength: 6, maxLength: 256 }
+                note: { type: string, maxLength: 1000 }
+      responses:
+        "200": { description: Safety decision recorded; publication is re-evaluated automatically }
+        "400": { description: Missing or invalid scan evidence }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { description: Staff permission denied }
+  /v1/me/creator-media/{mediaId}/complete:
+    post:
+      operationId: completeCreatorMediaUpload
+      summary: Verify a completed Storage object using trusted server metadata
+      security:
+        - firebaseBearer: []
+      parameters:
+        - in: path
+          name: mediaId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Upload verified and queued for processing
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Upload record or object not found
+        "422":
+          description: Uploaded object metadata did not match the declared upload
+
+components:
+  schemas:
+    CommunityPost:
+      type: object
+      required: [postId, type, text, mediaPath, mediaContentType, mediaSize, createdAt, likeCount, likedByViewer, author]
+      properties:
+        postId: { type: string }
+        type: { type: string, enum: [text, voice, audio] }
+        text: { type: string }
+        mediaPath: { type: [string, "null"] }
+        mediaContentType: { type: [string, "null"] }
+        mediaSize: { type: [integer, "null"] }
+        createdAt: { type: [string, "null"], format: date-time }
+        likeCount: { type: integer, minimum: 0 }
+        likedByViewer: { type: boolean }
+        author:
+          type: object
+          required: [username, displayName, photoPath]
+          properties:
+            username: { type: string }
+            displayName: { type: string }
+            photoPath: { type: string }
+    RecommendationModel:
+      type: object
+      additionalProperties: false
+      required: [version, algorithm, trained_at, weights, training]
+      properties:
+        version: { type: integer, const: 1 }
+        algorithm: { type: string, const: mobster_local_pairwise_v1 }
+        trained_at: { type: string, maxLength: 40 }
+        weights:
+          type: object
+          additionalProperties: false
+          properties:
+            home:
+              type: object
+              maxProperties: 400
+              propertyNames:
+                pattern: '^(bias|has_thumbnail|query_overlap|history_overlap|negative_history_overlap|creator_affinity|topic_affinity|freshness|popularity|novelty|followed_creator|friend_share_signal|friend_like_signal|content_quality|playability|language_match|surface:(home|shorts)|duration:(unknown|short|medium|long))$'
+            shorts:
+              type: object
+              maxProperties: 400
+              propertyNames:
+                pattern: '^(bias|has_thumbnail|query_overlap|history_overlap|negative_history_overlap|creator_affinity|topic_affinity|freshness|popularity|novelty|followed_creator|friend_share_signal|friend_like_signal|content_quality|playability|language_match|surface:(home|shorts)|duration:(unknown|short|medium|long))$'
+    RecommendationTrainingStats:
+      type: object
+      additionalProperties: false
+      required: [examples, positive, negative, pairs, updated, promoted, rejected, rebuilt, holdout_pairs, last_event_at]
+      properties:
+        examples: { type: integer, minimum: 0, maximum: 100000 }
+        positive: { type: integer, minimum: 0, maximum: 100000 }
+        negative: { type: integer, minimum: 0, maximum: 100000 }
+        pairs: { type: integer, minimum: 0, maximum: 100000 }
+        updated: { type: boolean }
+        promoted: { type: boolean }
+        rejected: { type: boolean }
+        rebuilt: { type: boolean }
+        candidate_accuracy: { type: [number, "null"], minimum: 0, maximum: 1 }
+        incumbent_accuracy: { type: [number, "null"], minimum: 0, maximum: 1 }
+        candidate_loss: { type: [number, "null"], minimum: 0, maximum: 100 }
+        incumbent_loss: { type: [number, "null"], minimum: 0, maximum: 100 }
+        holdout_pairs: { type: integer, minimum: 0, maximum: 100000 }
+        last_event_at: { type: integer, minimum: 0 }
+  securitySchemes:
+    firebaseBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: Firebase ID Token
+  responses:
+    Unauthenticated:
+      description: Missing, invalid, or revoked Firebase ID token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    MethodNotAllowed:
+      description: HTTP method is not supported for this route
+      headers:
+        Allow:
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    CreatorMedia:
+      type: object
+      required: [mediaId, title, fileName, contentType, sizeBytes, uploadState, processingState, rightsState, safetyState, moderationState, publicationState]
+      properties:
+        mediaId: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        fileName: { type: string }
+        contentType: { type: string }
+        sizeBytes: { type: integer }
+        uploadState: { type: string, enum: [awaiting_upload, uploaded, failed] }
+        processingState: { type: string, enum: [queued, processing, ready, failed] }
+        rightsState: { type: string, enum: [attested, cleared, rejected, review] }
+        safetyState: { type: string, enum: [pending, clean, rejected, review] }
+        moderationState: { type: string, enum: [pending, approved, rejected, review] }
+        detectedContainer: { type: string, nullable: true }
+        failureCode: { type: string, nullable: true }
+        publicationState: { type: string, enum: [pending, published, rejected] }
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+

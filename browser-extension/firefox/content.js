@@ -30,8 +30,10 @@
     try {
       const parsed = new URL(url);
       const pathAndQuery = parsed.pathname + parsed.search;
-      return mediaFilePattern.test(pathAndQuery) ||
-        /(?:[?&]mime=audio(?:%2f|\/)|[?&]mime=video(?:%2f|\/))/i.test(parsed.search);
+      const mimeQuery = /(?:[?&]mime=(?:audio|video)(?:%2f|\/))/i.test(parsed.search);
+      const youtubeMedia = parsed.hostname.toLowerCase().endsWith(".googlevideo.com") &&
+        parsed.pathname.toLowerCase().startsWith("/videoplayback");
+      return mediaFilePattern.test(pathAndQuery) || mimeQuery || youtubeMedia;
     } catch (_error) {
       return false;
     }
@@ -41,10 +43,17 @@
   // every polling cycle. This keeps the bridge lightweight on long social feeds.
   const trackedVideos = new Set();
   const scannedRoots = new WeakSet();
+  const observedRoots = new WeakSet();
 
   function scanRoot(root, depth) {
     if (!root || depth > 8 || typeof root.querySelectorAll !== "function" || scannedRoots.has(root)) return;
     scannedRoots.add(root);
+    // Observe open shadow roots as well as the document. A document-level
+    // observer does not receive mutations inside an existing shadow tree.
+    if (root !== document && root.host && !observedRoots.has(root)) {
+      observedRoots.add(root);
+      try { domObserver.observe(root, { childList: true, subtree: true }); } catch (_error) {}
+    }
     try {
       if (typeof HTMLVideoElement !== "undefined" && root instanceof HTMLVideoElement) {
         trackedVideos.add(root);
@@ -71,6 +80,7 @@
   }
 
   const domObserver = new MutationObserver(onDomMutations);
+  observedRoots.add(document);
   domObserver.observe(document, { childList: true, subtree: true });
   scanRoot(document, 0);
 

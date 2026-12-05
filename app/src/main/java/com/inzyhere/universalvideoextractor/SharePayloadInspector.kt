@@ -48,10 +48,20 @@ internal object SharePayloadInspector {
             }
         }
 
+        // Some share targets put a web link in EXTRA_STREAM instead of EXTRA_TEXT.
+        // Treat web URIs as links and content URIs as explicitly shared media.
+        fun addSharedUri(uri: Uri?) {
+            if (uri == null) return
+            when (uri.scheme?.lowercase()) {
+                "http", "https" -> textParts += uri.toString()
+                "content" -> addMediaUri(uri)
+            }
+        }
+
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }
-                    .getOrNull()?.let(::addMediaUri)
+                    .getOrNull()?.let(::addSharedUri)
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val streams = if (Build.VERSION.SDK_INT >= 33) {
@@ -62,7 +72,7 @@ internal object SharePayloadInspector {
                     @Suppress("DEPRECATION")
                     runCatching { intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull()
                 }
-                streams.orEmpty().forEach(::addMediaUri)
+                streams.orEmpty().forEach(::addSharedUri)
             }
         }
 

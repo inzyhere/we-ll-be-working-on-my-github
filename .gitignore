@@ -1,14 +1,38 @@
-# What a project can make again, and nobody needs to keep.
-node_modules/
-.venv/
-venv/
-__pycache__/
-target/
-vendor/
+# Android / Gradle
 .gradle/
-DerivedData/
-.next/cache/
-.turbo/
-.cache/
+**/build/
+local.properties
+*.hprof
+
+# IDE and operating system
+.idea/
 .DS_Store
+Thumbs.db
+
+# Python generated files
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node.js dependencies and generated files
+**/node_modules/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local logs and diagnostics
+build-logs/
+mobster-errors.txt
 *.log
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+service-account*.json
+*-service-account*.json

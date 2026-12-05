@@ -1,5 +1,6 @@
 package com.inzyhere.universalvideoextractor
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.ClipboardManager
 import android.widget.Toast
@@ -15,6 +16,7 @@ import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -38,8 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.lazy.grid.items
 import androidx.activity.compose.BackHandler
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,6 +112,14 @@ internal fun ensureVidzapPython(context: android.content.Context) {
 
 class MainActivity : ComponentActivity() {
     private var incomingAnalyzeUrl by mutableStateOf<String?>(null)
+    private var incomingNotificationId by mutableStateOf<String?>(null)
+    private var notificationLaunchSequence by mutableIntStateOf(0)
+    private var requestedTab by mutableIntStateOf(-1)
+    private var navigationSequence by mutableIntStateOf(0)
+
+    companion object {
+        const val EXTRA_OPEN_TAB = "com.inzyhere.mobster.OPEN_TAB"
+    }
 
     private fun importSharedMedia(payload: SharePayload) {
         payload.mediaUris.forEach { uri ->
@@ -220,37 +233,142 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        requestedTab = intent.getIntExtra(EXTRA_OPEN_TAB, -1)
+            .takeIf { it in setOf(0, 2, 5, 7) } ?: -1
+        if (requestedTab >= 0) navigationSequence++
+        incomingNotificationId = intent.getStringExtra("mobster_notification_id")
+            ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{16,80}")) }
+        if (incomingNotificationId != null) notificationLaunchSequence++
         val payload = SharePayloadInspector.inspect(this, intent, referrer)
         importSharedMedia(payload)
         createSharedLinkIntent(payload)?.let(::startActivity)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4102)
-        }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
         val payload = SharePayloadInspector.inspect(this, intent, referrer)
         val sharedLinkIntent = createSharedLinkIntent(payload)
         importSharedMedia(payload)
         incomingAnalyzeUrl = null
-        setContent { ExtractorApp(incomingAnalyzeUrl, clipboardLink) }
+        requestedTab = intent.getIntExtra(EXTRA_OPEN_TAB, -1)
+            .takeIf { it in setOf(0, 2, 5, 7) } ?: -1
+        if (requestedTab >= 0) navigationSequence++
+        incomingNotificationId = intent.getStringExtra("mobster_notification_id")
+            ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{16,80}")) }
+        if (incomingNotificationId != null) notificationLaunchSequence++
+        setContent {
+            ExtractorApp(
+                incomingAnalyzeUrl, clipboardLink, incomingNotificationId, notificationLaunchSequence,
+                requestedTab, navigationSequence
+            )
+        }
         sharedLinkIntent?.let(::startActivity)
     }
 }
 
 @Composable
-private fun ExtractorApp(initialAnalyzeUrl: String? = null, clipboardUrl: String? = null) {
+private fun ExtractorApp(
+    initialAnalyzeUrl: String? = null,
+    clipboardUrl: String? = null,
+    initialNotificationId: String? = null,
+    notificationLaunchSequence: Int = 0,
+    requestedTab: Int = -1,
+    navigationSequence: Int = 0
+) {
     val context = LocalContext.current
-    var darkMode by remember { mutableStateOf(context.getSharedPreferences("vidzap_settings", 0).getBoolean("dark_mode", false)) }
+    val themePreferences = remember { context.getSharedPreferences("vidzap_settings", 0) }
+    val systemDarkMode = isSystemInDarkTheme()
+    // Keep System as a real selectable mode, not just a first-install default.
+    // Migrate older explicit dark_mode choices without changing the user's appearance.
+    var themeMode by remember {
+        mutableStateOf(
+            themePreferences.getString("theme_mode", null)
+                ?.takeIf { it in setOf("system", "light", "dark") }
+                ?: if (themePreferences.contains("dark_mode")) {
+                    if (themePreferences.getBoolean("dark_mode", systemDarkMode)) "dark" else "light"
+                } else {
+                    "system"
+                }
+        )
+    }
+    val darkMode = when (themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> systemDarkMode
+    }
+    fun updateThemeMode(mode: String) {
+        if (mode !in setOf("system", "light", "dark")) return
+        themeMode = mode
+        themePreferences.edit()
+            .putString("theme_mode", mode)
+            // Retain the legacy value for older app code and downgrade compatibility.
+            .putBoolean("dark_mode", mode == "dark" || (mode == "system" && systemDarkMode))
+            .apply()
+    }
+    val setupPrefs = remember { context.getSharedPreferences("vidzap_settings", 0) }
+    var showPermissionSetup by remember {
+        mutableStateOf(!setupPrefs.getBoolean("permission_setup_seen", false))
+    }
     VidzapTheme(darkMode) {
-        ExtractorScreen(darkMode = darkMode, onThemeChange = { darkMode = it; context.getSharedPreferences("vidzap_settings", 0).edit().putBoolean("dark_mode", it).apply() }, initialAnalyzeUrl = initialAnalyzeUrl, clipboardUrl = clipboardUrl)
+        SideEffect {
+            val activity = context as? Activity
+            activity?.window?.let { window ->
+                WindowInsetsControllerCompat(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkMode
+                    isAppearanceLightNavigationBars = !darkMode
+                }
+            }
+        }
+        Box(Modifier.fillMaxSize()) {
+            ExtractorScreen(
+                themeMode = themeMode,
+                onThemeModeChange = ::updateThemeMode,
+                initialAnalyzeUrl = initialAnalyzeUrl,
+                clipboardUrl = clipboardUrl,
+                initialNotificationId = initialNotificationId,
+                notificationLaunchSequence = notificationLaunchSequence,
+                requestedTab = requestedTab,
+                navigationSequence = navigationSequence
+            )
+            if (showPermissionSetup) {
+                PermissionSetupWizard(
+                    onFinish = {
+                        setupPrefs.edit().putBoolean("permission_setup_seen", true).apply()
+                        showPermissionSetup = false
+                    }
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun ExtractorScreen(darkMode: Boolean, onThemeChange: (Boolean) -> Unit, initialAnalyzeUrl: String? = null, clipboardUrl: String? = null) {
+private fun ExtractorScreen(
+    themeMode: String,
+    onThemeModeChange: (String) -> Unit,
+    initialAnalyzeUrl: String? = null,
+    clipboardUrl: String? = null,
+    initialNotificationId: String? = null,
+    notificationLaunchSequence: Int = 0,
+    requestedTab: Int = -1,
+    navigationSequence: Int = 0
+) {
     val context = LocalContext.current
-    var activeTab by remember { mutableIntStateOf(0) }
+    val downloadScope = rememberCoroutineScope()
+    var activeTab by remember {
+        mutableIntStateOf(
+            requestedTab.takeIf { it in setOf(0, 2, 5, 7) }
+                ?: if (initialNotificationId != null) 5 else 0
+        )
+    }
+    var selectedNotification by remember { mutableStateOf<MobsterNotification?>(null) }
+    var selectedNotificationSequence by remember { mutableIntStateOf(0) }
+    var historyReturnTab by remember { mutableIntStateOf(if (initialNotificationId != null) 5 else 0) }
+    var downloadsReturnTab by remember { mutableIntStateOf(0) }
+    var aboutReturnTab by remember { mutableIntStateOf(5) }
+    var homeReselectKey by remember { mutableIntStateOf(0) }
     var url by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var formats by remember { mutableStateOf(emptyList<VideoFormat>()) }
@@ -259,8 +377,37 @@ private fun ExtractorScreen(darkMode: Boolean, onThemeChange: (Boolean) -> Unit,
     var diagnostics by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var analyzed by remember { mutableStateOf(false) }
+    var dismissedClipboardUrl by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    BackHandler(enabled = activeTab != 0) { activeTab = 0 }
+    LaunchedEffect(clipboardUrl) {
+        if (clipboardUrl.isNullOrBlank()) dismissedClipboardUrl = null
+    }
+    LaunchedEffect(initialNotificationId, notificationLaunchSequence) {
+        if (!initialNotificationId.isNullOrBlank()) activeTab = 5
+    }
+    LaunchedEffect(requestedTab, navigationSequence) {
+        if (requestedTab in setOf(0, 2, 5, 7)) activeTab = requestedTab
+    }
+    BackHandler(enabled = true) {
+        if (activeTab == 1) {
+            // Return to the surface that opened History (Home or Me).
+            activeTab = historyReturnTab
+        } else if (activeTab == 3) {
+            // Downloads return to the Home or Me surface that opened them.
+            activeTab = downloadsReturnTab
+        } else if (activeTab == 10) {
+            activeTab = 4
+        } else if (activeTab == 4) {
+            activeTab = 5
+        } else if (activeTab == 8) {
+            activeTab = aboutReturnTab
+        } else if (activeTab != 0) {
+            activeTab = 0
+        } else {
+            // Keep the task alive in the background instead of finishing MainActivity.
+            (context as? Activity)?.moveTaskToBack(false)
+        }
+    }
 
     suspend fun analyze() {
         busy = true
@@ -338,38 +485,47 @@ private fun ExtractorScreen(darkMode: Boolean, onThemeChange: (Boolean) -> Unit,
         if (!initialAnalyzeUrl.isNullOrBlank()) { url = initialAnalyzeUrl; analyze() }
     }
 
-    LaunchedEffect(clipboardUrl) {
-        val candidate = clipboardUrl?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        if (candidate != url) {
-            url = candidate
-            analyze()
-        }
-    }
-
     fun startDownload() {
-        val jobDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "vidzap_jobs/${java.util.UUID.randomUUID()}")
+        val downloadRoot = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        val jobDir = File(downloadRoot, "mobster_jobs/${java.util.UUID.randomUUID()}")
+        val requestData = Data.Builder()
+            .putString(DownloadWorker.KEY_URL, url.trim())
+            .putString(DownloadWorker.KEY_FORMAT, selected)
+            .putString(DownloadWorker.KEY_TITLE, title.ifBlank { "Mobster download" })
+            .putString(DownloadWorker.KEY_JOB_DIR, jobDir.absolutePath)
+            .build()
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setConstraints(DownloadWorker.networkConstraints())
-            .setInputData(Data.Builder()
-                .putString(DownloadWorker.KEY_URL, url.trim())
-                .putString(DownloadWorker.KEY_FORMAT, selected)
-                .putString(DownloadWorker.KEY_TITLE, title.ifBlank { "Vidzap download" })
-                .putString(DownloadWorker.KEY_JOB_DIR, jobDir.absolutePath)
-                .build())
+            .setConstraints(DownloadWorker.networkConstraints(context))
+            .setInputData(requestData)
             .addTag(DownloadWorker.TAG)
             .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            "vidzap-download-${jobDir.name}", ExistingWorkPolicy.REPLACE, request
-        )
-        Toast.makeText(context, "Downloading started...", Toast.LENGTH_SHORT).show()
-        // The toast confirms queueing; dismiss the analysis card immediately.
-        title = ""
-        formats = emptyList()
-        selected = ""
-        diagnostics = ""
-        analyzed = true
-        status = "Search for a video or open a website to get started."
-        busy = false
+        // SharedPreferences.commit() is intentionally kept off the Compose UI
+        // thread. Only clear the analysis card after the durable snapshot and
+        // WorkManager enqueue have both succeeded.
+        busy = true
+        downloadScope.launch {
+            val queued = runCatching {
+                withContext(Dispatchers.IO) {
+                    DownloadTaskManager.record(context, request.id, requestData)
+                    WorkManager.getInstance(context).enqueueUniqueWork(
+                        DownloadWorker.uniqueName(jobDir.name), ExistingWorkPolicy.REPLACE, request
+                    ).result.get()
+                }
+            }
+            if (queued.isSuccess) {
+                Toast.makeText(context, "Downloading started...", Toast.LENGTH_SHORT).show()
+                title = ""
+                formats = emptyList()
+                selected = ""
+                diagnostics = ""
+                analyzed = true
+                status = "Search for a video or open a website to get started."
+            } else {
+                status = "Could not queue this download. Please try again."
+                android.util.Log.e("MobsterDownload", "Could not persist and enqueue download.", queued.exceptionOrNull())
+            }
+            busy = false
+        }
     }
 
     var menuExpanded by remember { mutableStateOf(false) }
@@ -383,60 +539,122 @@ private fun ExtractorScreen(darkMode: Boolean, onThemeChange: (Boolean) -> Unit,
     )
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        floatingActionButton = {
-            if (clipboardUrl?.isNotBlank() == true && activeTab == 0 && !analyzed && !busy && formats.isEmpty()) {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        if (formats.isNotEmpty() && selected.isNotBlank()) startDownload()
-                        else if (!busy) scope.launch { analyze() }
-                    },
-                    icon = {
-                        Icon(Icons.Outlined.Download, contentDescription = null,
-                            modifier = Modifier.size(21.dp))
-                    },
-                    text = { Text(if (busy) "Checking link…" else if (formats.isNotEmpty()) "Download" else "Check link") },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
-        },
+        contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-                val navColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                )
-                NavigationBarItem(selected = activeTab == 0, onClick = { activeTab = 0 },
-                    icon = { Icon(Icons.Outlined.Home, null, modifier = Modifier.size(21.dp)) }, label = { Text("Home") }, colors = navColors)
-                NavigationBarItem(selected = false, onClick = { context.startActivity(android.content.Intent(context, SearchActivity::class.java)) },
-                    icon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(21.dp)) }, label = { Text("Search") }, colors = navColors)
-                NavigationBarItem(selected = activeTab == 1, onClick = { activeTab = 1 },
-                    icon = { Icon(Icons.Outlined.Download, null, modifier = Modifier.size(21.dp)) }, label = { Text("Downloads") }, colors = navColors)
-                NavigationBarItem(selected = activeTab == 2, onClick = { activeTab = 2 },
-                    icon = { Icon(Icons.Outlined.Settings, null, modifier = Modifier.size(21.dp)) }, label = { Text("Settings") }, colors = navColors)
+            if (activeTab !in setOf(2, 4, 8, 10)) {
+                MobsterBottomBar(
+                    selectedTab = when (activeTab) {
+                        1 -> historyReturnTab
+                        3 -> downloadsReturnTab
+                        9 -> 0
+                        else -> activeTab
+                    }
+                ) { destination ->
+                    if (destination == 6) {
+                        context.startActivity(android.content.Intent(context, DiscoverySearchActivity::class.java).putExtra(DiscoverySearchActivity.EXTRA_QUERY, ""))
+                    } else if (destination == 0 && activeTab == 0) homeReselectKey++
+                    else {
+                        if (destination == 3) downloadsReturnTab = activeTab
+                        activeTab = destination
+                    }
+                }
             }
         }
     ) { padding ->
         when (activeTab) {
             0 -> Box(Modifier.fillMaxSize().padding(padding)) {
                 HomeDashboard(
-                    darkMode = darkMode,
-                    onSearch = { context.startActivity(android.content.Intent(context, SearchActivity::class.java)) },
-                    onOpenDownloads = { activeTab = 1 },
-                    onOpenSettings = { activeTab = 2 },
-                    onToggleTheme = { onThemeChange(!darkMode) },
+                    onSearch = { context.startActivity(android.content.Intent(context, DiscoverySearchActivity::class.java).putExtra(DiscoverySearchActivity.EXTRA_QUERY, "")) },
+                    onOpenDownloads = { downloadsReturnTab = 0; activeTab = 3 },
                     onOpenSource = { target ->
-                        runCatching {
-                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(target)))
-                        }
+                        context.startActivity(android.content.Intent(context, BrowserActivity::class.java).apply {
+                            putExtra(BrowserActivity.EXTRA_START_URL, target)
+                        })
+                    },
+                    onOpenHistory = {
+                        if (MobsterBackend.currentUser == null) context.startActivity(android.content.Intent(context, MobsterAuthenticationActivity::class.java))
+                        else { historyReturnTab = 0; activeTab = 1 }
+                    },
+                    onOpenShorts = { activeTab = 2 },
+                    onOpenNotifications = { activeTab = 7 },
+                    onOpenCommunity = { activeTab = 9 },
+                    homeReselectKey = homeReselectKey
+                )
+            }
+            1 -> Box(Modifier.fillMaxSize().padding(padding)) { WatchHistoryScreen() }
+            2 -> Box(Modifier.fillMaxSize()) { ShortsFeedScreen(modifier = Modifier.fillMaxSize()) }
+            3 -> Box(Modifier.fillMaxSize().padding(padding)) { DownloadsScreen() }
+            4 -> Box(Modifier.fillMaxSize().padding(padding)) {
+                SettingsScreen(
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    onBack = { activeTab = 5 },
+                    onOpenAccountPrivacy = { activeTab = 10 },
+                    onOpenAbout = { aboutReturnTab = 4; activeTab = 8 }
+                )
+            }
+            7 -> Box(Modifier.fillMaxSize().padding(padding)) {
+                MobsterNotificationsSection(
+                    startExpanded = true,
+                    onOpenNotification = { notification ->
+                        selectedNotification = notification
+                        selectedNotificationSequence++
+                        activeTab = 5
                     }
                 )
             }
-            1 -> Box(Modifier.fillMaxSize().padding(padding)) { DownloadsScreen() }
-            2 -> Box(Modifier.fillMaxSize().padding(padding)) { SettingsScreen(darkMode = darkMode, onThemeChange = onThemeChange) }
+            5 -> Box(Modifier.fillMaxSize().padding(padding)) {
+                MeScreen(
+                    onOpenHistory = {
+                        if (MobsterBackend.currentUser == null) context.startActivity(android.content.Intent(context, MobsterAuthenticationActivity::class.java))
+                        else { historyReturnTab = 5; activeTab = 1 }
+                    },
+                    onOpenDownloads = { downloadsReturnTab = 5; activeTab = 3 },
+                    onOpenSettings = { activeTab = 4 },
+                    onOpenAbout = { aboutReturnTab = 5; activeTab = 8 },
+                    notificationId = selectedNotification?.id ?: initialNotificationId,
+                    notificationLaunchSequence = notificationLaunchSequence + selectedNotificationSequence,
+                    notification = selectedNotification,
+                    onNotificationHandled = { selectedNotification = null }
+                )
+            }
+            8 -> Box(Modifier.fillMaxSize().padding(padding)) {
+                AboutScreen(onBack = { activeTab = aboutReturnTab })
+            }
+            9 -> Box(Modifier.fillMaxSize().padding(padding)) {
+                MeScreen(
+                    onOpenHistory = {
+                        if (MobsterBackend.currentUser == null) context.startActivity(android.content.Intent(context, MobsterAuthenticationActivity::class.java))
+                        else { historyReturnTab = 0; activeTab = 1 }
+                    },
+                    onOpenDownloads = { downloadsReturnTab = 0; activeTab = 3 },
+                    onOpenSettings = { activeTab = 4 },
+                    onOpenAbout = { aboutReturnTab = 0; activeTab = 8 },
+                    startInCommunity = true,
+                    onExitCommunity = { activeTab = 0 }
+                )
+            }
+            10 -> Box(Modifier.fillMaxSize().padding(padding)) {
+                MeScreen(
+                    onOpenHistory = {
+                        if (MobsterBackend.currentUser == null) context.startActivity(android.content.Intent(context, MobsterAuthenticationActivity::class.java))
+                        else { historyReturnTab = 5; activeTab = 1 }
+                    },
+                    onOpenDownloads = { downloadsReturnTab = 5; activeTab = 3 },
+                    onOpenSettings = { activeTab = 4 },
+                    onOpenAbout = { aboutReturnTab = 10; activeTab = 8 },
+                    startInAccountSettings = true,
+                    onExitAccountSettings = { activeTab = 4 }
+                )
+            }
+        }
+        if (activeTab == 0 && clipboardUrl?.isNotBlank() == true &&
+            clipboardUrl != dismissedClipboardUrl
+        ) {
+            ClipboardDownloadPrompt(
+                url = clipboardUrl,
+                onDismiss = { dismissedClipboardUrl = clipboardUrl }
+            )
         }
     }
 }
@@ -449,11 +667,11 @@ private fun formatSize(bytes: Long): String {
 private fun copyToDownloads(source: File, context: android.content.Context): Uri? {
     if (android.os.Build.VERSION.SDK_INT < 29) return null
     val folder = context.getSharedPreferences("vidzap_settings", 0)
-        .getString("download_location", "Downloads/Vidzap") ?: "Downloads/Vidzap"
+        .getString("download_location", "Downloads/Mobster") ?: "Downloads/Mobster"
     val relativePath = if (folder.startsWith("Movies/")) {
-        Environment.DIRECTORY_MOVIES + "/Vidzap"
+        Environment.DIRECTORY_MOVIES + "/Mobster"
     } else {
-        Environment.DIRECTORY_DOWNLOADS + "/Vidzap"
+        Environment.DIRECTORY_DOWNLOADS + "/Mobster"
     }
     val mime = when (source.extension.lowercase()) {
         "mp4", "m4v" -> "video/mp4"
@@ -489,7 +707,7 @@ private fun mergeSeparateStreams(videoFile: File, audioFile: File): File {
         throw IllegalStateException("One of the downloaded media streams is missing.")
     }
 
-    val outputFile = File(videoFile.parentFile, videoFile.nameWithoutExtension + "_Vidzap.mp4")
+    val outputFile = File(videoFile.parentFile, videoFile.nameWithoutExtension + "_Mobster.mp4")
     if (outputFile.exists()) outputFile.delete()
 
     val videoExtractor = MediaExtractor()

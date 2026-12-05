@@ -1,0 +1,40 @@
+{
+  "project_info": {
+    "project_number": "481768527782",
+    "firebase_url": "https://mobster-cac5b-default-rtdb.firebaseio.com",
+    "project_id": "mobster-cac5b",
+    "storage_bucket": "mobster-cac5b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:481768527782:android:de4e5a39da71482d4de167",
+        "android_client_info": {
+          "package_name": "com.inzyhere.universalvideoextractor"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "481768527782-qlhapf988o45ubs8di6q1kastq67evbv.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD-cWSnN-tSkbfb-Mka8HMt9XJhXbXGQm8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "481768527782-qlhapf988o45ubs8di6q1kastq67evbv.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

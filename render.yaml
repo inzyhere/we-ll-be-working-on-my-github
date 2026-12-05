@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: mobster-platform-api
+    runtime: python
+    plan: free
+    region: ohio
+    branch: feature/mobster-discovery-feed
+    autoDeploy: true
+    buildCommand: pip install -r backend/requirements.txt && PYTHONPATH=backend python -m unittest discover -s backend/tests -v
+    startCommand: cd backend && gunicorn --bind 0.0.0.0:$PORT wsgi:app
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: mobster-cac5b
+      - key: MOBSTER_CURSOR_SECRET_HEX
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_ENDPOINT_URL_S3
+        sync: false
+      - key: AWS_REGION
+        value: us-east-2
+      - key: MOBSTER_STORAGE_BUCKET
+        value: fluxhub-private
+      - key: MOBSTER_APPLY_MIGRATIONS
+        value: "false"

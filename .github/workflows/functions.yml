@@ -1,0 +1,42 @@
+name: Functions CI
+
+on:
+  push:
+    branches: [feature/mobster-discovery-feed, integration/mobster-nov27]
+    paths: ["functions/**", "firestore.rules", ".github/workflows/functions.yml"]
+  pull_request:
+    branches: [main, feature/mobster-discovery-feed]
+    paths: ["functions/**", "firestore.rules", ".github/workflows/functions.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - name: Install dependencies
+        working-directory: functions
+        run: npm ci
+      - name: Syntax checks
+        working-directory: functions
+        run: npm run lint
+      - name: Unit tests
+        working-directory: functions
+        run: npm test
+      - name: Set up Java for Firebase emulators
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Validate Firestore rules with authenticated emulator requests
+        run: npx --yes firebase-tools@latest emulators:exec --only auth,firestore --project demo-mobster-ci "MOBSTER_FIRESTORE_RULES_EMULATOR=1 node --test functions/firestore-rules.integration.test.js"
+      - name: Production dependency audit
+        working-directory: functions
+        run: npm audit --omit=dev

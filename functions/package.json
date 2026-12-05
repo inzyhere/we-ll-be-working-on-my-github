@@ -1,0 +1,20 @@
+{
+  "name": "mobster-functions",
+  "private": true,
+  "engines": {
+    "node": "22"
+  },
+  "main": "index.js",
+  "scripts": {
+    "lint": "node --check account.js && node --check authorization.js && node --check index.js && node --check creator-media.js && node --check creator-media.test.js && node --check pulse.js && node --check pulse.test.js && node --check live-stream-verification.js && node --check live-stream-verification.test.js && node --check youtube-live-status.js && node --check youtube-live-status.test.js && node --check peertube-live-status.js && node --check peertube-live-status.test.js && node --check api.js && node --check identity.js && node --check social.js && node --check recommendation-sync.js && node --check recommendation-sync.test.js && node --check api.test.js && node --check account.test.js && node --check authorization.test.js && node --check identity.test.js && node --check social.test.js && node --check posts.js && node --check posts.test.js && node --check moderation.js && node --check moderation.test.js && node --check discovery.js && node --check discovery.test.js && node --check notification-settings.js && node --check notification-settings.test.js && node --check push-delivery.js && node --check push-delivery.test.js && node --check notifications.js && node --check notifications.test.js && node --check staff-directory.js && node --check staff-directory.test.js && node --check storage-rules.test.js && node --check firestore-rules.test.js && node --check firestore-rules.integration.test.js && node --check verified-email-auth.js && node --check verified-email-auth.test.js && node --check global-discovery.js && node --check global-discovery.test.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1",
+    "firebase-functions": "^7.4.0"
+  },
+  "overrides": {
+    "@firebase/database-compat": "2.1.7",
+    "websocket-driver": "0.8.3"
+  }
+}

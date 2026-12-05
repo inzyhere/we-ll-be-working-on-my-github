@@ -9,7 +9,7 @@ on:
         type: string
         default: feature/mobster-discovery-feed
       confirm_production_deploy:
-        description: "Explicitly authorize deployment to the configured Firebase project"
+        description: "Deploy Functions, Firestore rules/indexes and Storage rules to the configured Firebase project"
         required: true
         type: boolean
         default: false
@@ -33,8 +33,11 @@ jobs:
           ref: ${{ inputs.source_ref }}
 
       - name: Record exact source revision
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
         run: |
-          echo "Deploying source ref: ${{ inputs.source_ref }}"
+          set -euo pipefail
+          printf 'Deploying source ref: %s\\n' "$SOURCE_REF"
           git rev-parse HEAD
 
       - name: Set up Node.js

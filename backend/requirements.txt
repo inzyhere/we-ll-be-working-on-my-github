@@ -1,0 +1,8 @@
+# Runtime dependencies for the Render Python web service.
+argon2-cffi==25.1.0
+gunicorn==23.0.0
+psycopg[binary]==3.2.10
+webauthn==3.0.1
+boto3>=1.35,<2.0
+google-auth>=2.29,<3
+requests>=2.31,<3

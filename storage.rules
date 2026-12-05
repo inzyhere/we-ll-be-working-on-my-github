@@ -1,0 +1,101 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedInAs(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function accountDeletionInProgress(uid) {
+      return firestore.exists(
+        /databases/(default)/documents/accountDeletionJobs/$(uid)
+      ) && (
+        firestore.get(
+          /databases/(default)/documents/accountDeletionJobs/$(uid)
+        ).data.status != 'retryable'
+        || firestore.get(
+          /databases/(default)/documents/accountDeletionJobs/$(uid)
+        ).data.recoveryFailed == true
+      );
+    }
+
+    function profileIsVisibleToViewer(uid) {
+      return request.auth != null
+        && firestore.get(
+          /databases/(default)/documents/publicProfiles/$(uid)
+        ).data.discoverable == true
+        && (
+          firestore.get(
+            /databases/(default)/documents/publicProfiles/$(uid)
+          ).data.visibility == 'public'
+          || firestore.exists(
+            /databases/(default)/documents/followEdges/$(request.auth.uid)__$(uid)
+          )
+        )
+        && !firestore.exists(
+          /databases/(default)/documents/blockEdges/$(request.auth.uid)__$(uid)
+        )
+        && !firestore.exists(
+          /databases/(default)/documents/blockEdges/$(uid)__$(request.auth.uid)
+        );
+    }
+
+    match /userPosts/{uid}/{postId}/media {
+      // Direct object reads are disabled. The API checks post privacy, follows and blocks
+      // before issuing a short-lived signed URL.
+      allow read: if false; // Media is delivered only through short-lived, API-authorized signed URLs.
+
+      // The owner may upload one bounded audio object for a post. Images and
+      // video MIME types are deliberately excluded at the storage boundary.
+      allow create: if !accountDeletionInProgress(uid) && signedInAs(uid)
+        && request.resource.size > 0
+        && request.resource.size <= 25 * 1024 * 1024
+        && request.resource.contentType in [
+          'audio/aac', 'audio/flac', 'audio/mp4', 'audio/x-m4a', 'audio/mpeg',
+          'audio/ogg', 'audio/opus', 'audio/wav', 'audio/x-wav'
+        ]
+        && request.resource.metadata.ownerUid == uid
+        && request.resource.metadata.postId == postId;
+
+      allow update: if false;
+      allow delete: if !accountDeletionInProgress(uid) && signedInAs(uid)
+        && !firestore.exists(/databases/(default)/documents/posts/$(postId));
+    }
+
+    match /creatorMedia/{uid}/{mediaId}/source {
+      // Video bytes are private until a server-authorized delivery URL is issued.
+      allow read: if false;
+      allow create: if !accountDeletionInProgress(uid) && signedInAs(uid)
+        && request.resource.size > 0
+        && request.resource.size <= 2 * 1024 * 1024 * 1024
+        && request.resource.contentType.matches('video/.*')
+        && request.resource.metadata.ownerUid == uid
+        && request.resource.metadata.mediaId == mediaId
+        && firestore.exists(/databases/(default)/documents/creatorMedia/$(mediaId))
+        && firestore.get(/databases/(default)/documents/creatorMedia/$(mediaId)).data.ownerUid == uid
+        && firestore.get(/databases/(default)/documents/creatorMedia/$(mediaId)).data.objectPath
+          == 'creatorMedia/' + uid + '/' + mediaId + '/source';
+      allow update: if false;
+      allow delete: if !accountDeletionInProgress(uid) && signedInAs(uid)
+        && firestore.exists(/databases/(default)/documents/creatorMedia/$(mediaId))
+        && firestore.get(/databases/(default)/documents/creatorMedia/$(mediaId)).data.ownerUid == uid;
+    }
+
+    match /profilePictures/{uid}/{fileName} {
+      // Owners can always read their own picture. Other readers require the
+      // owner to explicitly enable profile discoverability.
+      allow read: if !accountDeletionInProgress(uid)
+        && (signedInAs(uid) || profileIsVisibleToViewer(uid));
+
+      // Only the owner may upload bounded raster images to this UID's folder.
+      // The API independently verifies object path and uploaded metadata.
+      allow create, update: if !accountDeletionInProgress(uid) && signedInAs(uid)
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+
+      allow delete: if !accountDeletionInProgress(uid) && signedInAs(uid);
+    }
+
+    // Default deny: other storage paths have no client access.
+  }
+}

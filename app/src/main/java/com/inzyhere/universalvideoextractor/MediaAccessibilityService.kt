@@ -590,7 +590,7 @@ class MediaAccessibilityService : AccessibilityService() {
             "vidzap_jobs/${UUID.randomUUID()}"
         )
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setConstraints(DownloadWorker.networkConstraints())
+            .setConstraints(DownloadWorker.networkConstraints(this))
             .setInputData(Data.Builder()
                 .putString(DownloadWorker.KEY_URL, sourceUrl)
                 .putString(DownloadWorker.KEY_FORMAT, format.id)

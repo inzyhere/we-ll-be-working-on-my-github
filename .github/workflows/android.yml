@@ -1,39 +1,91 @@
-name: Build Android APK
+name: Validate Mobster and optionally build Android APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ feature/mobster-discovery-feed, integration/mobster-nov27 ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, feature/mobster-discovery-feed ]
   workflow_dispatch:
+    inputs:
+      build_apk:
+        description: "Build the Android APK from the canonical Mobster branch"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: vidzap-android-build-${{ github.ref }}
+  group: mobster-ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
-  build:
+  backend-validation:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+      - name: Set up Node for Mobster backend
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - name: Install Mobster backend dependencies
+        working-directory: functions
+        run: npm ci
+      - name: Validate Mobster backend syntax
+        working-directory: functions
+        run: npm run lint
+      - name: Run Mobster backend tests
+        working-directory: functions
+        run: npm test
+
+  android-build:
+    permissions:
+      contents: write
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.build_apk) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-apk]')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Enforce canonical Mobster APK build branch
+        if: ${{ github.ref != 'refs/heads/feature/mobster-discovery-feed' }}
+        run: |
+          echo "APK builds must use feature/mobster-discovery-feed; selected ref was $GITHUB_REF" >&2
+          exit 1
 
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "25"
+          java-version: "17"
 
       - name: Set up Python for Chaquopy
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Validate bundled Python extractor syntax
-        run: python -m py_compile app/src/main/python/ytdlp_bridge.py
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.7.1"
+
+      - name: Compile Mobster Android sources
+        run: gradle --no-daemon --stacktrace --warning-mode all :app:compileDebugKotlin
+
+      - name: Validate Firebase admin function syntax
+        run: node --check functions/index.js
+
+      - name: Validate bundled Python extractor and recommendation trainer syntax
+        run: python -m py_compile app/src/main/python/ytdlp_bridge.py app/src/main/python/extractor_locator.py app/src/main/python/feed_bridge.py app/src/main/python/recommendation_engine.py app/src/main/python/download_range_policy.py tools/train_vidmate_ranker.py
+
+      - name: Test feed filtering and recommendation ranking
+        run: PYTHONPATH=app/src/main/python python -m unittest discover -s tests -v
 
       - name: Validate Firefox Android extension
         run: |
@@ -47,10 +99,29 @@ jobs:
           cd browser-extension/firefox
           zip -q -r "$GITHUB_WORKSPACE/mobster-firefox-bridge.xpi" manifest.json background.js content.js popup.html popup.js
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Restore stable debug signing key
+        uses: actions/cache@v4
         with:
-          gradle-version: "9.7.1"
+          path: ~/.android/debug.keystore
+          key: mobster-debug-signing-key-v1
+
+      - name: Prepare debug signing key and print OAuth fingerprints
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -v \
+            -keystore ~/.android/debug.keystore \
+            -alias androiddebugkey \
+            -storepass android -keypass android | grep -E "SHA1:|SHA256:"
 
       - name: Bundle QuickJS runtime for supported ABIs
         run: |
@@ -63,9 +134,31 @@ jobs:
           test -s app/src/main/jniLibs/arm64-v8a/libqjs.so
 
       - name: Build debug APK
-        run: gradle --no-daemon assembleDebug
+        run: gradle --no-daemon --stacktrace --warning-mode all assembleDebug
+
+      - name: Verify APK signing certificate for OAuth
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$SDK_ROOT"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publish private Mobster APK release
+        if: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, '[publish-apk]') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="mobster-debug-${GITHUB_SHA::12}"
+          gh release create "$TAG" app/build/outputs/apk/debug/app-debug.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Mobster Android debug ${GITHUB_SHA::12}" \
+            --notes "Private debug APK built from Mobster commit $GITHUB_SHA."
 
       - name: Upload APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk }}
         uses: actions/upload-artifact@v4
         with:
           name: Mobster-arm64-debug
@@ -74,6 +167,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Firefox Android extension
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk }}
         uses: actions/upload-artifact@v4
         with:
           name: Mobster-Firefox-Bridge
