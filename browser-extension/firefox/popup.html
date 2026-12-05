@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mobster Media Bridge</title>
+  <style>
+    :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
+    body { width: 292px; margin: 0; padding: 16px; box-sizing: border-box; }
+    h1 { margin: 0 0 8px; font-size: 17px; font-weight: 650; }
+    p { margin: 6px 0; line-height: 1.4; overflow-wrap: anywhere; }
+    #status { opacity: .75; min-height: 38px; }
+    #source { font-weight: 600; }
+    a { display: block; margin-top: 14px; padding: 11px 14px; border-radius: 12px;
+        text-align: center; text-decoration: none; font-weight: 650;
+        background: #fa233b; color: white; }
+    a[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+    .note { font-size: 12px; opacity: .65; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h1>Mobster</h1>
+  <p id="status">Checking this tab…</p>
+  <p id="source"></p>
+  <a id="send" href="#" aria-disabled="true">Analyze in Mobster</a>
+  <p class="note">Mobster opens only after you tap the button. DRM-protected media is not downloaded.</p>
+  <script src="popup.js"></script>
+</body>
+</html>

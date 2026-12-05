@@ -1,0 +1,26 @@
+{
+  "manifest_version": 2,
+  "name": "Mobster Media Bridge",
+  "version": "1.0.0",
+  "description": "Detects a playing video in Firefox and lets you send its page or media URL to Mobster.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mobster-bridge@inzyhere.com",
+      "strict_min_version": "120.0"
+    }
+  },
+  "permissions": ["activeTab", "tabs", "storage"],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "browser_action": {
+    "default_title": "Send media to Mobster",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [{
+    "matches": ["http://*/*", "https://*/*"],
+    "js": ["content.js"],
+    "run_at": "document_start",
+    "all_frames": true
+  }]
+}

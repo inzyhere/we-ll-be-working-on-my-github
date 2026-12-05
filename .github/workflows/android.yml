@@ -1,0 +1,82 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vidzap-android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Python for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate bundled Python extractor syntax
+        run: python -m py_compile app/src/main/python/ytdlp_bridge.py
+
+      - name: Validate Firefox Android extension
+        run: |
+          python -m json.tool browser-extension/firefox/manifest.json > /dev/null
+          node --check browser-extension/firefox/background.js
+          node --check browser-extension/firefox/content.js
+          node --check browser-extension/firefox/popup.js
+
+      - name: Package Firefox Android extension
+        run: |
+          cd browser-extension/firefox
+          zip -q -r "$GITHUB_WORKSPACE/mobster-firefox-bridge.xpi" manifest.json background.js content.js popup.html popup.js
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.7.1"
+
+      - name: Bundle QuickJS runtime for supported ABIs
+        run: |
+          set -euo pipefail
+          QUICKJS_SOURCE="https://raw.githubusercontent.com/yausername/youtubedl-android/d725d5c9a18c3a99a13ee0308bf78275dc310760/library/src/main/jniLibs"
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          curl --fail --location --retry 3 "$QUICKJS_SOURCE/arm64-v8a/libqjs.so" -o app/src/main/jniLibs/arm64-v8a/libqjs.so
+          chmod 755 app/src/main/jniLibs/arm64-v8a/libqjs.so
+          readelf -h app/src/main/jniLibs/arm64-v8a/libqjs.so | grep -q "AArch64"
+          test -s app/src/main/jniLibs/arm64-v8a/libqjs.so
+
+      - name: Build debug APK
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mobster-arm64-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Firefox Android extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mobster-Firefox-Bridge
+          path: mobster-firefox-bridge.xpi
+          if-no-files-found: error
+          retention-days: 14
